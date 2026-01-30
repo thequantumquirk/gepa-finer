@@ -142,6 +142,9 @@ TAG_NAMES = [
 ]
 
 
+TAG_NAMES_STR = ", ".join([f"{i}={TAG_NAMES[i]}" for i in range(len(TAG_NAMES))])
+
+
 def load_finer139(train_size=200, val_size=50, test_size=500, seed=42):
     print("Loading Finer-139 dataset from HuggingFace...")
     ds = load_dataset("nlpaueb/finer-139", "default", revision="refs/convert/parquet")
@@ -182,17 +185,14 @@ def load_finer139(train_size=200, val_size=50, test_size=500, seed=42):
     return train_set, val_set, test_set
 
 
-TAG_NAMES_STR = ", ".join([f"{i}={TAG_NAMES[i]}" for i in range(len(TAG_NAMES))])
-
-
 class FinancialNER(dspy.Signature):
-    """Tag each token in SEC filing text with its NER tag ID.
-    Output exactly one integer per token."""
+    """You are tagging tokens from SEC filings with NER labels.
+    Output a Python list of integers, one tag ID per token, matching input length exactly."""
 
     tokens: list[str] = dspy.InputField(desc="List of tokens to tag")
     text: str = dspy.InputField(desc="SEC filing sentence text")
-    tag_names: str = dspy.InputField(desc="Mapping of tag IDs to tag names")
-    tags: list[int] = dspy.OutputField(desc="List of integer tag IDs, one per token, same length as tokens")
+    tag_names: str = dspy.InputField(desc="Tag ID to name mapping")
+    tags: list[int] = dspy.OutputField(desc="List of integer tag IDs, same length as tokens. Example: [0, 1, 2, 0]")
 
 
 def exact_match(gold: list[int], pred: list[int]) -> int:
@@ -201,11 +201,29 @@ def exact_match(gold: list[int], pred: list[int]) -> int:
     return 1 if gold == pred else 0
 
 
+def safe_parse_tags(pred, expected_length):
+    if not hasattr(pred, 'tags'):
+        return []
+    tags = pred.tags
+    if isinstance(tags, str):
+        try:
+            import ast
+            tags = ast.literal_eval(tags)
+        except Exception:
+            return []
+    if not isinstance(tags, list):
+        return []
+    if len(tags) != expected_length:
+        return []
+    try:
+        return [int(t) for t in tags]
+    except Exception:
+        return []
+
+
 def metric_fn(example, pred, trace=None, pred_name=None, pred_trace=None):
     gold = example.gold_tags
-    pred_tags = pred.tags if hasattr(pred, "tags") else []
-    if not isinstance(pred_tags, list):
-        return 0
+    pred_tags = safe_parse_tags(pred, len(gold))
     return exact_match(gold, pred_tags)
 
 
@@ -214,11 +232,10 @@ def evaluate(program, dataset):
     for example in tqdm(dataset, desc="Evaluating"):
         try:
             pred = program(tokens=example.tokens, text=example.text, tag_names=TAG_NAMES_STR)
-            pred_tags = pred.tags if hasattr(pred, "tags") else []
-            if not isinstance(pred_tags, list):
-                pred_tags = []
+            pred_tags = safe_parse_tags(pred, len(example.gold_tags))
             matches.append(exact_match(example.gold_tags, pred_tags))
-        except Exception:
+        except Exception as e:
+            print(f"Error: {e}")
             matches.append(0)
     return sum(matches) / len(matches) if matches else 0
 
@@ -260,11 +277,19 @@ def main():
     example = test_set[0]
     print(f"Tokens: {example.tokens[:10]}...")
     print(f"Gold tags: {example.gold_tags[:10]}...")
+    print(f"Expected length: {len(example.tokens)}")
     try:
         pred = program(tokens=example.tokens, text=example.text, tag_names=TAG_NAMES_STR)
-        print(f"Pred tags: {pred.tags[:10] if hasattr(pred, 'tags') else 'N/A'}...")
+        print(f"Pred object: {pred}")
+        print(f"Has tags attr: {hasattr(pred, 'tags')}")
+        if hasattr(pred, 'tags'):
+            print(f"Tags type: {type(pred.tags)}")
+            print(f"Tags value: {pred.tags[:10] if isinstance(pred.tags, list) else pred.tags}")
+            print(f"Tags length: {len(pred.tags) if isinstance(pred.tags, list) else 'N/A'}")
     except Exception as e:
         print(f"Error: {e}")
+        import traceback
+        traceback.print_exc()
 
     print("\n=== Baseline Evaluation (no optimization) ===")
     print("Evaluating on 50 test samples...")
