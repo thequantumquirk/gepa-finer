@@ -1,0 +1,12 @@
+[project]
+name = "gepa-finer139"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=0.76.0",
+    "datasets>=4.5.0",
+    "dspy>=3.1.2",
+    "litellm>=1.81.1",
+]
